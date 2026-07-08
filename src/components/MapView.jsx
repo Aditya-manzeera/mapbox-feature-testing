@@ -1,28 +1,47 @@
-import { useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import mapboxgl from 'mapbox-gl';
+import CoordinatePanel from './CoordinatePanel';
 
 // =========================================================================
-// 📍 EDITABLE DRONE IMAGE COORDINATES SECTION
-// =========================================================================
+// STEP 1:
+// Create initial corner coordinates for the image overlay.
 // Replace the values below with the actual GPS coordinates of your drone imagery.
 // The array MUST contain exactly four [Longitude, Latitude] pairs in this exact order:
-// 1. Top-Left corner coordinate
-// 2. Top-Right corner coordinate
-// 3. Bottom-Right corner coordinate
-// 4. Bottom-Left corner coordinate
+// 1. Top-Left corner coordinate: [LNG_TOP_LEFT, LAT_TOP_LEFT]
+// 2. Top-Right corner coordinate: [LNG_TOP_RIGHT, LAT_TOP_RIGHT]
+// 3. Bottom-Right corner coordinate: [LNG_BOTTOM_RIGHT, LAT_BOTTOM_RIGHT]
+// 4. Bottom-Left corner coordinate: [LNG_BOTTOM_LEFT, LAT_BOTTOM_LEFT]
+//
+// WHY 4 COORDINATES ARE REQUIRED:
+// A 2D drone image has 4 corners. To project it onto a 3D curved Earth surface,
+// Mapbox requires these 4 anchor points to map image coordinates to geographic coordinates.
+//
+// WHY MAPBOX IMAGE OVERLAYS USE CORNER COORDINATES:
+// Mapbox GL JS uses these 4 points to construct a texture mapping grid. Under the hood,
+// WebGL warps, rotates, scales, and renders the image texture dynamically so that
+// the image corners align exactly with these physical geographic locations.
+//
+// HOW THESE COORDINATES AFFECT IMAGE PLACEMENT:
+// Moving any single corner stretches the image between that corner and the other 3 anchors.
+// Swapping or misordering the coordinates will result in a mirrored or highly distorted overlay.
 //
 // Placeholder default: Coordinates situated around the Golden Gate Bridge area, SF.
-const droneCoordinates = [
-  [-122.4830, 37.8310], // [LNG_TOP_LEFT, LAT_TOP_LEFT]
-  [-122.4630, 37.8310], // [LNG_TOP_RIGHT, LAT_TOP_RIGHT]
-  [-122.4630, 37.8180], // [LNG_BOTTOM_RIGHT, LAT_BOTTOM_RIGHT]
-  [-122.4830, 37.8180],  // [LNG_BOTTOM_LEFT, LAT_BOTTOM_LEFT]
+const initialCoordinates = [
+  [-122.4830, 37.8310], // Top Left [LNG_TOP_LEFT, LAT_TOP_LEFT]
+  [-122.4630, 37.8310], // Top Right [LNG_TOP_RIGHT, LAT_TOP_RIGHT]
+  [-122.4630, 37.8180], // Bottom Right [LNG_BOTTOM_RIGHT, LAT_BOTTOM_RIGHT]
+  [-122.4830, 37.8180], // Bottom Left [LNG_BOTTOM_LEFT, LAT_BOTTOM_LEFT]
 ];
 // =========================================================================
 
 function MapView({ accessToken, opacity, onMapLoad }) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
+  const markersRef = useRef([]); // Reference to clean up markers on unmount
+
+  // Initialize React state to track coordinates of the four corners in real-time.
+  // This state is shared with the CoordinatePanel for instant numerical display.
+  const [coordinates, setCoordinates] = useState(initialCoordinates);
 
   // Initialize Mapbox GL instance
   useEffect(() => {
@@ -31,8 +50,8 @@ function MapView({ accessToken, opacity, onMapLoad }) {
     mapboxgl.accessToken = accessToken;
 
     // Default map center calculation (middle of the drone coordinates bounding box)
-    const centerLng = (droneCoordinates[0][0] + droneCoordinates[1][0]) / 2;
-    const centerLat = (droneCoordinates[0][1] + droneCoordinates[2][1]) / 2;
+    const centerLng = (initialCoordinates[0][0] + initialCoordinates[1][0]) / 2;
+    const centerLat = (initialCoordinates[0][1] + initialCoordinates[2][1]) / 2;
 
     const map = new mapboxgl.Map({
       container: mapContainerRef.current,
@@ -52,7 +71,7 @@ function MapView({ accessToken, opacity, onMapLoad }) {
       map.addSource('drone-image-source', {
         type: 'image',
         url: '/drone-image.jpg', // Static image loaded from the public directory
-        coordinates: droneCoordinates
+        coordinates: initialCoordinates
       });
 
       // 2. Add the Raster Layer to display the image source
@@ -68,25 +87,107 @@ function MapView({ accessToken, opacity, onMapLoad }) {
         }
       });
 
-      // 3. Add Custom Marker on top of the Drone Image Overlay
-      // We place the marker at the center coordinate of our overlay boundary.
-      const markerLngLat = [centerLng, centerLat];
-      
-      // Create a premium custom HTML element for the marker pin
-      const el = document.createElement('div');
-      el.className = 'custom-marker';
-      el.innerHTML = '<div class="drone-pin"></div>';
+      // =========================================================================
+      // STEP 2:
+      // Create draggable markers that represent image corners.
+      // =========================================================================
+      // Draggable HTML markers represent each corner control point.
+      // Manual georeferencing works by dragging these markers to align the drone image corners
+      // with visible reference landmarks on the satellite base map.
+      // Mapbox provides the updated coordinates in real-time as the marker is dragged.
+      const cornerDetails = [
+        { name: 'TL', label: 'Top Left', color: '#3b82f6' },
+        { name: 'TR', label: 'Top Right', color: '#3b82f6' },
+        { name: 'BR', label: 'Bottom Right', color: '#3b82f6' },
+        { name: 'BL', label: 'Bottom Left', color: '#3b82f6' }
+      ];
 
-      // Create interactive popup description
-      const popup = new mapboxgl.Popup({ offset: 25 }).setHTML(`
+      const markers = cornerDetails.map((detail, index) => {
+        // Create custom round DOM elements for corner markers
+        const el = document.createElement('div');
+        el.className = 'corner-marker';
+        el.style.width = '28px';
+        el.style.height = '28px';
+        el.style.borderRadius = '50%';
+        el.style.backgroundColor = detail.color;
+        el.style.border = '2.5px solid #ffffff';
+        el.style.boxShadow = '0 3px 8px rgba(0, 0, 0, 0.4)';
+        el.style.display = 'flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.style.color = '#ffffff';
+        el.style.fontWeight = 'bold';
+        el.style.fontSize = '11px';
+        el.style.cursor = 'grab';
+        el.innerText = detail.name;
+
+        const popup = new mapboxgl.Popup({ offset: 12 }).setHTML(`
+          <div style="font-weight: 700; font-size: 0.85rem; color: #1e293b;">${detail.label} Corner</div>
+          <div style="font-size: 0.75rem; color: #64748b;">Drag to align image corner.</div>
+        `);
+
+        const marker = new mapboxgl.Marker({
+          element: el,
+          draggable: true
+        })
+        .setLngLat(initialCoordinates[index])
+        .setPopup(popup)
+        .addTo(map);
+
+        return marker;
+      });
+
+      // Save references for cleanup
+      markersRef.current = markers;
+
+      // Update callback triggered continuously during dragging
+      const handleMarkerDrag = () => {
+        // Retrieve current coordinates from all 4 markers
+        const currentCoords = markers.map(m => m.getLngLat().toArray());
+
+        // STEP 4:
+        // Rebuild image overlay using latest coordinates.
+        // We modify the existing image source coordinates on the fly. WebGL warps the image texture
+        // in real-time to fit the updated quad boundaries, producing instant visual updates.
+        const source = map.getSource('drone-image-source');
+        if (source) {
+          source.setCoordinates(currentCoords);
+        }
+
+        // STEP 3:
+        // When marker moves, update React state.
+        // Setting state triggers a re-render of MapView to feed the new coordinates to CoordinatePanel.
+        setCoordinates(currentCoords);
+      };
+
+      // Bind the drag listener to all corner markers.
+      // Using 'drag' (instead of 'dragend') ensures the image warps and visual placement updates in real time.
+      markers.forEach(marker => {
+        marker.on('drag', handleMarkerDrag);
+      });
+
+      // MAPBOX LAYER ORDERING:
+      // WebGL Canvas Satellite Layer (Bottom) 
+      //    ↑ 
+      // WebGL Raster Drone Layer (Middle, registered inside Canvas style)
+      //    ↑ 
+      // HTML Draggable Markers (Top, rendered in Mapbox's overlay pane DOM container)
+      // Since markers are DOM elements stacked over the Canvas, they remain visible above the image overlay.
+
+      // 3. Add Custom Marker on top of the Drone Image Overlay (Center Survey Pin)
+      const markerLngLat = [centerLng, centerLat];
+      const elCenter = document.createElement('div');
+      elCenter.className = 'custom-marker';
+      elCenter.innerHTML = '<div class="drone-pin"></div>';
+
+      const popupCenter = new mapboxgl.Popup({ offset: 25 }).setHTML(`
         <div class="popup-title">Survey Station Alpha</div>
         <div class="popup-desc">GPS Control Point (Center of Drone Overlay)</div>
       `);
 
-      // Add the marker to the map
-      new mapboxgl.Marker({ element: el })
+      new mapboxgl.Marker({ element: elCenter })
         .setLngLat(markerLngLat)
-        .setPopup(popup)
+        .setPopup(popupCenter)
         .addTo(map);
 
       // Trigger load callback to update UI panel state
@@ -95,8 +196,12 @@ function MapView({ accessToken, opacity, onMapLoad }) {
       }
     });
 
-    // Cleanup hook to tear down the map object and prevent memory leaks
+    // Cleanup hook to tear down the map object and markers to prevent memory leaks
     return () => {
+      if (markersRef.current) {
+        markersRef.current.forEach(m => m.remove());
+        markersRef.current = [];
+      }
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -114,7 +219,15 @@ function MapView({ accessToken, opacity, onMapLoad }) {
     }
   }, [opacity]);
 
-  return <div className="map-container" ref={mapContainerRef} />;
+  // STEP 5:
+  // Coordinate panel automatically re-renders.
+  // Rendering the panel inside MapView links it directly to coordinates state.
+  return (
+    <>
+      <div className="map-container" ref={mapContainerRef} />
+      <CoordinatePanel coordinates={coordinates} />
+    </>
+  );
 }
 
 export default MapView;
