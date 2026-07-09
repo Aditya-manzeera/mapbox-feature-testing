@@ -4,6 +4,8 @@ import MapView from './components/MapView';
 function App() {
   const [opacity, setOpacity] = useState(0.8);
   const [isMapLoaded, setIsMapLoaded] = useState(false);
+  // Track if custom marker placement mode is active
+  const [isMarkerModeActive, setIsMarkerModeActive] = useState(false);
 
   // Load Mapbox Token from environment variables
   const mapboxToken = import.meta.env.VITE_MAPBOX_TOKEN;
@@ -32,6 +34,8 @@ function App() {
               accessToken={mapboxToken} 
               opacity={opacity} 
               onMapLoad={() => setIsMapLoaded(true)}
+              isMarkerModeActive={isMarkerModeActive}
+              setIsMarkerModeActive={setIsMarkerModeActive}
             />
           </div>
 
@@ -88,6 +92,15 @@ function App() {
                 </div>
               </div>
             </div>
+
+            {/* Marker Button just below the control panel */}
+            <button
+              className={`marker-mode-btn ${isMarkerModeActive ? 'active' : ''}`}
+              onClick={() => setIsMarkerModeActive(!isMarkerModeActive)}
+              title="Click on the map after activating to add custom points (max 5)"
+            >
+              {isMarkerModeActive ? '🔴 Cancel Marker Placement' : '📍 Add Custom Marker (Max 5)'}
+            </button>
           </div>
         </>
       )}

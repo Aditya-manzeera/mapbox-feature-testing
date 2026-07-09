@@ -34,14 +34,58 @@ const initialCoordinates = [
 ];
 // =========================================================================
 
-function MapView({ accessToken, opacity, onMapLoad }) {
+// Ray-casting algorithm to check if a clicked coordinate point lies within the overlay image boundary polygon
+function isPointInPolygon(point, polygon) {
+  const x = point[0], y = point[1];
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i][0], yi = polygon[i][1];
+    const xj = polygon[j][0], yj = polygon[j][1];
+    const intersect = ((yi > y) !== (yj > y))
+      && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function MapView({ accessToken, opacity, onMapLoad, isMarkerModeActive, setIsMarkerModeActive }) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
-  const markersRef = useRef([]); // Reference to clean up markers on unmount
+  const markersRef = useRef([]); // Reference to clean up corner markers on unmount
+
+  // Track custom user markers
+  const [customMarkers, setCustomMarkers] = useState([]);
+  const customMarkersRef = useRef([]);
+  const userMarkersRef = useRef([]); // Reference to clean up custom user markers on unmount/clear
+
+  // Sync marker mode state to a ref to avoid stale closures in Mapbox callbacks
+  const isMarkerModeActiveRef = useRef(isMarkerModeActive);
+  useEffect(() => {
+    isMarkerModeActiveRef.current = isMarkerModeActive;
+  }, [isMarkerModeActive]);
 
   // Initialize React state to track coordinates of the four corners in real-time.
   // This state is shared with the CoordinatePanel for instant numerical display.
   const [coordinates, setCoordinates] = useState(initialCoordinates);
+  const coordinatesRef = useRef(initialCoordinates);
+  useEffect(() => {
+    coordinatesRef.current = coordinates;
+  }, [coordinates]);
+
+  // Drag state refs for moving the entire drone image overlay
+  const isDraggingImageRef = useRef(false);
+  const dragStartMouseCoordsRef = useRef([0, 0]);
+  const dragStartImageCoordsRef = useRef([]);
+
+  // Clear custom user markers handler
+  const handleClearMarkers = () => {
+    if (userMarkersRef.current) {
+      userMarkersRef.current.forEach(m => m.remove());
+      userMarkersRef.current = [];
+    }
+    customMarkersRef.current = [];
+    setCustomMarkers([]);
+  };
 
   // Initialize Mapbox GL instance
   useEffect(() => {
@@ -70,7 +114,7 @@ function MapView({ accessToken, opacity, onMapLoad }) {
       // and projects it dynamically onto the canvas matching the four GPS corners.
       map.addSource('drone-image-source', {
         type: 'image',
-        url: '/drone-image.jpg', // Static image loaded from the public directory
+        url: '/drone-image.png', // Static image loaded from the public directory
         coordinates: initialCoordinates
       });
 
@@ -130,9 +174,9 @@ function MapView({ accessToken, opacity, onMapLoad }) {
           element: el,
           draggable: true
         })
-        .setLngLat(initialCoordinates[index])
-        .setPopup(popup)
-        .addTo(map);
+          .setLngLat(initialCoordinates[index])
+          .setPopup(popup)
+          .addTo(map);
 
         return marker;
       });
@@ -166,14 +210,6 @@ function MapView({ accessToken, opacity, onMapLoad }) {
         marker.on('drag', handleMarkerDrag);
       });
 
-      // MAPBOX LAYER ORDERING:
-      // WebGL Canvas Satellite Layer (Bottom) 
-      //    ↑ 
-      // WebGL Raster Drone Layer (Middle, registered inside Canvas style)
-      //    ↑ 
-      // HTML Draggable Markers (Top, rendered in Mapbox's overlay pane DOM container)
-      // Since markers are DOM elements stacked over the Canvas, they remain visible above the image overlay.
-
       // 3. Add Custom Marker on top of the Drone Image Overlay (Center Survey Pin)
       const markerLngLat = [centerLng, centerLat];
       const elCenter = document.createElement('div');
@@ -190,6 +226,130 @@ function MapView({ accessToken, opacity, onMapLoad }) {
         .setPopup(popupCenter)
         .addTo(map);
 
+      // =========================================================================
+      // INTERACTIVE USER MARKERS & IMAGE OVERLAY DRAG LISTENERS
+      // =========================================================================
+
+      // Click on map to drop user marker pins when marker mode is active
+      const handleMapClick = (e) => {
+        if (!isMarkerModeActiveRef.current) return;
+        if (customMarkersRef.current.length >= 5) return;
+
+        const newCoord = [e.lngLat.lng, e.lngLat.lat];
+        const nextIndex = customMarkersRef.current.length + 1;
+
+        // Create HTML element for the marker pin
+        const el = document.createElement('div');
+        el.className = 'custom-user-marker';
+        el.style.backgroundColor = '#ef4444'; // Red
+        el.style.color = '#ffffff';
+        el.style.width = '22px';
+        el.style.height = '22px';
+        el.style.borderRadius = '50%';
+        el.style.border = '2px solid #ffffff';
+        el.style.boxShadow = '0 2px 6px rgba(0,0,0,0.4)';
+        el.style.display = 'flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.style.fontWeight = 'bold';
+        el.style.fontSize = '11px';
+        el.innerText = `${nextIndex}`;
+
+        const newMarkerObj = new mapboxgl.Marker({ element: el })
+          .setLngLat(newCoord)
+          .addTo(map);
+
+        userMarkersRef.current.push(newMarkerObj);
+
+        const updated = [...customMarkersRef.current, newCoord];
+        customMarkersRef.current = updated;
+        setCustomMarkers(updated);
+
+        // Turn off mode if we hit max count
+        if (updated.length === 5) {
+          setIsMarkerModeActive(false);
+        }
+      };
+
+      // Mousedown on map to start dragging entire image overlay
+      const handleMouseDown = (e) => {
+        if (isMarkerModeActiveRef.current) return;
+
+        // Skip if user is dragging one of the corner markers
+        const target = e.originalEvent.target;
+        if (target.classList.contains('corner-marker') || target.closest('.corner-marker')) {
+          return;
+        }
+
+        const clickCoords = [e.lngLat.lng, e.lngLat.lat];
+        // If clicking inside the image bounds, start the drag operation
+        if (isPointInPolygon(clickCoords, coordinatesRef.current)) {
+          isDraggingImageRef.current = true;
+          dragStartMouseCoordsRef.current = clickCoords;
+          dragStartImageCoordsRef.current = coordinatesRef.current.map(c => [...c]);
+          map.dragPan.disable();
+        }
+      };
+
+      // Mousemove on map to handle overlay drag position shifts and cursor shapes
+      const handleMouseMove = (e) => {
+        const currentMouseCoords = [e.lngLat.lng, e.lngLat.lat];
+
+        // 1. Crosshair cursor for active marker dropping
+        if (isMarkerModeActiveRef.current) {
+          map.getCanvas().style.cursor = 'crosshair';
+          return;
+        }
+
+        // 2. Perform whole image dragging calculations
+        if (isDraggingImageRef.current) {
+          map.getCanvas().style.cursor = 'grabbing';
+
+          const deltaLng = currentMouseCoords[0] - dragStartMouseCoordsRef.current[0];
+          const deltaLat = currentMouseCoords[1] - dragStartMouseCoordsRef.current[1];
+
+          const newCoords = dragStartImageCoordsRef.current.map(coord => [
+            coord[0] + deltaLng,
+            coord[1] + deltaLat
+          ]);
+
+          const source = map.getSource('drone-image-source');
+          if (source) {
+            source.setCoordinates(newCoords);
+          }
+
+          // Move the control handles in sync
+          if (markersRef.current) {
+            markersRef.current.forEach((marker, index) => {
+              marker.setLngLat(newCoords[index]);
+            });
+          }
+
+          setCoordinates(newCoords);
+          return;
+        }
+
+        // 3. Grab cursor hover style when on image overlay
+        if (isPointInPolygon(currentMouseCoords, coordinatesRef.current)) {
+          map.getCanvas().style.cursor = 'grab';
+        } else {
+          map.getCanvas().style.cursor = '';
+        }
+      };
+
+      // Mouseup to end overlay drag movement
+      const handleMouseUp = () => {
+        if (isDraggingImageRef.current) {
+          isDraggingImageRef.current = false;
+          map.dragPan.enable();
+        }
+      };
+
+      map.on('click', handleMapClick);
+      map.on('mousedown', handleMouseDown);
+      map.on('mousemove', handleMouseMove);
+      map.on('mouseup', handleMouseUp);
+
       // Trigger load callback to update UI panel state
       if (onMapLoad) {
         onMapLoad();
@@ -202,12 +362,18 @@ function MapView({ accessToken, opacity, onMapLoad }) {
         markersRef.current.forEach(m => m.remove());
         markersRef.current = [];
       }
+      if (userMarkersRef.current) {
+        userMarkersRef.current.forEach(m => m.remove());
+        userMarkersRef.current = [];
+      }
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessToken]);
+
 
   // Synchronize changes to opacity prop React state with Mapbox Layer Paint properties
   useEffect(() => {
@@ -225,9 +391,14 @@ function MapView({ accessToken, opacity, onMapLoad }) {
   return (
     <>
       <div className="map-container" ref={mapContainerRef} />
-      <CoordinatePanel coordinates={coordinates} />
+      <CoordinatePanel
+        coordinates={coordinates}
+        customMarkers={customMarkers}
+        onClearMarkers={handleClearMarkers}
+      />
     </>
   );
 }
 
 export default MapView;
+

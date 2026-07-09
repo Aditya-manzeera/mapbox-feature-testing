@@ -8,7 +8,7 @@ import React from 'react';
 // and displays them cleanly. By separating UI display from WebGL/GIS logic,
 // we follow clean architecture and keep code readable.
 
-function CoordinatePanel({ coordinates }) {
+function CoordinatePanel({ coordinates, customMarkers = [], onClearMarkers }) {
   if (!coordinates || coordinates.length < 4) return null;
 
   const [tl, tr, br, bl] = coordinates;
@@ -20,10 +20,11 @@ function CoordinatePanel({ coordinates }) {
 
   return (
     <div style={styles.panel}>
-      <h3 style={styles.title}>Georeferencing Panel</h3>
+      <h3 style={styles.title}>Georeferencing</h3>
+      
       <div style={styles.subtitle}>
         <span style={styles.statusDot}></span>
-        Live Coordinates (Lng / Lat)
+        Overlay Corners
       </div>
 
       <div style={styles.grid}>
@@ -60,8 +61,38 @@ function CoordinatePanel({ coordinates }) {
         </div>
       </div>
 
+      {/* Render Custom User Markers Section if any exist */}
+      {customMarkers && customMarkers.length > 0 && (
+        <>
+          <div style={styles.divider}></div>
+          <div style={styles.subtitle}>
+            <span style={styles.markerStatusDot}></span>
+            Custom Markers ({customMarkers.length}/5)
+          </div>
+          <div style={styles.grid}>
+            {customMarkers.map((marker, index) => (
+              <div key={index} style={styles.markerCard}>
+                <div style={styles.markerCardHeader}>Marker {index + 1}</div>
+                <div style={styles.coordRow}>
+                  <span>Lng: <code style={styles.code}>{formatCoord(marker[0])}</code></span>
+                  <span>Lat: <code style={styles.code}>{formatCoord(marker[1])}</code></span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <button 
+            onClick={onClearMarkers} 
+            style={styles.clearBtn}
+            onMouseOver={(e) => e.target.style.backgroundColor = '#dc2626'}
+            onMouseOut={(e) => e.target.style.backgroundColor = '#ef4444'}
+          >
+            Clear Markers
+          </button>
+        </>
+      )}
+
       <div style={styles.hint}>
-        💡 Drag any corner marker to manually stretch and georeference the drone image.
+        💡 Drag corners to warp, or click & drag the image itself to move it.
       </div>
     </div>
   );
@@ -71,86 +102,125 @@ function CoordinatePanel({ coordinates }) {
 const styles = {
   panel: {
     position: 'absolute',
-    top: '24px',
-    right: '24px',
-    width: '320px',
+    top: '20px',
+    right: '20px',
+    width: '192px', /* Reduced from 320px by 40% */
     backgroundColor: '#ffffff',
     color: '#1e293b',
     borderRadius: '12px',
-    padding: '20px',
+    padding: '12px', /* Reduced from 20px by 40% */
     boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
     zIndex: 1000,
     fontFamily: "'Inter', sans-serif",
     border: '1px solid #e2e8f0',
     display: 'flex',
     flexDirection: 'column',
-    gap: '12px',
+    gap: '8px',
     pointerEvents: 'auto', // Allow interactions within this panel
   },
   title: {
-    fontSize: '1rem',
+    fontSize: '0.85rem', /* Reduced from 1rem */
     fontWeight: '700',
     margin: 0,
     color: '#0f172a',
     letterSpacing: '-0.025em',
   },
   subtitle: {
-    fontSize: '0.75rem',
+    fontSize: '0.65rem', /* Reduced from 0.75rem */
     color: '#64748b',
-    fontWeight: '500',
+    fontWeight: '600',
     display: 'flex',
     alignItems: 'center',
-    gap: '6px',
+    gap: '5px',
     textTransform: 'uppercase',
     letterSpacing: '0.05em',
-    marginBottom: '4px',
+    marginBottom: '2px',
   },
   statusDot: {
-    width: '6px',
-    height: '6px',
+    width: '5px',
+    height: '5px',
     backgroundColor: '#3b82f6',
     borderRadius: '50%',
     display: 'inline-block',
     boxShadow: '0 0 6px #3b82f6',
   },
+  markerStatusDot: {
+    width: '5px',
+    height: '5px',
+    backgroundColor: '#ef4444',
+    borderRadius: '50%',
+    display: 'inline-block',
+    boxShadow: '0 0 6px #ef4444',
+  },
   grid: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '8px',
+    gap: '6px',
   },
   card: {
     backgroundColor: '#f8fafc',
     border: '1px solid #edf2f7',
     borderRadius: '8px',
-    padding: '8px 12px',
+    padding: '6px 10px',
+  },
+  markerCard: {
+    backgroundColor: '#fef2f2',
+    border: '1px solid #fee2e2',
+    borderRadius: '8px',
+    padding: '6px 10px',
   },
   cardHeader: {
-    fontSize: '0.75rem',
+    fontSize: '0.68rem',
     fontWeight: '600',
     color: '#475569',
     marginBottom: '4px',
   },
+  markerCardHeader: {
+    fontSize: '0.68rem',
+    fontWeight: '600',
+    color: '#991b1b',
+    marginBottom: '4px',
+  },
   coordRow: {
     display: 'flex',
-    justifyContent: 'space-between',
-    fontSize: '0.8rem',
+    flexDirection: 'column', /* Stacked Lng and Lat vertically to fit 192px width */
+    gap: '2px',
+    fontSize: '0.72rem',
     fontFamily: 'monospace',
     color: '#334155',
   },
   code: {
     backgroundColor: '#e2e8f0',
-    padding: '2px 4px',
-    borderRadius: '4px',
+    padding: '1px 3px',
+    borderRadius: '3px',
     fontWeight: '600',
     color: '#0f172a',
   },
-  hint: {
+  divider: {
+    height: '1px',
+    backgroundColor: '#f1f5f9',
+    margin: '4px 0',
+  },
+  clearBtn: {
+    backgroundColor: '#ef4444',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '6px',
+    padding: '6px 10px',
     fontSize: '0.7rem',
+    fontWeight: '600',
+    cursor: 'pointer',
+    width: '100%',
+    textAlign: 'center',
+    transition: 'background-color 0.2s',
+  },
+  hint: {
+    fontSize: '0.62rem',
     color: '#64748b',
     lineHeight: '1.4',
     borderTop: '1px solid #f1f5f9',
-    paddingTop: '8px',
-    marginTop: '4px',
+    paddingTop: '6px',
+    marginTop: '2px',
   },
 };
 
